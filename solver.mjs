@@ -287,7 +287,7 @@ const BUDGET = { budget: true };
 const INCUMBENT_NODES = 3000000;
 const FALLBACK_NODES = 60000000;
 const VIEW_NODES = 1750000;
-const IDENT_ORDERED_NODES = 1000000;
+const IDENT_ORDERED_NODES = 0; // ordered-extra round disabled: measured zero length gain for ~47% of the work cap on practice (2026-12-06 pass); its work goes to the deep pass instead
 const WINDOW_NODES = 150000;
 
 // ---------- search ----------
@@ -500,7 +500,7 @@ export function improveViews(cube, best, ctx) {
 }
 
 export function improveOrdered(cube, best, ctx) {
-  if (best.length < 19) return best;
+  if (IDENT_ORDERED_NODES <= 0 || best.length < 19) return best;
   for (const inv of [false, true]) {
     const target = inv ? inverseCube(cube) : cube;
     const sol = solve(target, { maxLength: best.length - 1, nodeCap: IDENT_ORDERED_NODES, first: false, ordered: true, ctx });
@@ -555,6 +555,18 @@ export function deepenRotated(cube, best, nodesPerView, ctx) {
   }
   if (improved) best = shortenWindows(cube, best, ctx);
   return best;
+}
+
+// One rotated ordered view of the deep pass (for round-robin driving).
+export function deepenView(cube, best, r, inv, nodesPerView, ctx) {
+  const vc = rotateCube(cube, ROTATIONS[r]);
+  if (!vc) return best;
+  const target = inv ? inverseCube(vc) : vc;
+  const sol = solve(target, { maxLength: best.length - 1, nodeCap: nodesPerView, first: false, ordered: true, ctx });
+  if (!sol) return best;
+  let mapped = inv ? invertMoves(sol) : sol;
+  mapped = mapMovesBack(mapped, ROTATIONS[r]);
+  return verifiedShorter(cube, best, mapped);
 }
 
 export function solveBest(cube, ctx) {

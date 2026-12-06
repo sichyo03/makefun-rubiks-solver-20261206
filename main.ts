@@ -10,7 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { movesToString, parseFacelets } from './cube.mjs';
 import {
-  deepenRotated, improveOrdered, improveViews, incumbent, initTables,
+  deepenView, improveOrdered, improveViews, incumbent, initTables,
   makeCtx, shortenWindows,
 } from './solver.mjs';
 
@@ -44,16 +44,28 @@ for (const e of entries) {
 }
 
 // Deep pass: longest solutions first (id ascending on a tie), budgets
-// per view handed out in ranked order to solutions still at 18+.
+// per view handed out in ranked order to solutions still at 18+. Views
+// are interleaved across cubes (round-robin) so every long cube gets a
+// first view before any cube gets a second — under a tight work cap the
+// sequential order spent the whole deep budget on the first cube.
 const DEEP_BUDGETS = [3000000, 2000000, 1600000, 1600000, 1600000, 1600000, 1600000];
 const ranked = entries
-  .filter((e) => e.cube && e.best)
-  .sort((a, b) => b.best.length - a.best.length || (a.id < b.id ? -1 : 1));
-let di = 0;
-for (const e of ranked) {
-  if (di >= DEEP_BUDGETS.length) break;
-  if (e.best.length < 18) continue;
-  e.best = deepenRotated(e.cube, e.best, DEEP_BUDGETS[di++], ctx);
+  .filter((e) => e.cube && e.best && e.best.length >= 18)
+  .sort((a, b) => b.best.length - a.best.length || (a.id < b.id ? -1 : 1))
+  .slice(0, DEEP_BUDGETS.length);
+const budgetOf = new Map(ranked.map((e, i) => [e.id, DEEP_BUDGETS[i]]));
+const stopped = new Set();
+const DEEP_VIEWS = [[1, false], [1, true], [2, false], [2, true], [3, false], [3, true]];
+for (const [r, inv] of DEEP_VIEWS) {
+  for (const e of ranked) {
+    if (stopped.has(e.id) || e.best.length < 18) continue;
+    const before = e.best.length;
+    e.best = deepenView(e.cube, e.best, r, inv, budgetOf.get(e.id), ctx);
+    if (e.best.length < before) {
+      e.best = shortenWindows(e.cube, e.best, ctx);
+      if (before - e.best.length >= 2) stopped.add(e.id);
+    }
+  }
 }
 
 for (const e of entries) {
