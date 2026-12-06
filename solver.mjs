@@ -15,8 +15,9 @@
 // before it replaces the incumbent.
 
 import {
-  MOVES, SOLVED, ROTATIONS, applyCubieMove, applyMoves, inverseCube,
-  invertMoves, isSolved, mapMovesBack, rotateCube, toFacelets,
+  MOVES, SOLVED, ROTATIONS, UD_SYMMETRIES, applyCubieMove, applyMoves,
+  cornerSymInfo, edgePositionPerm, inverseCube, invertMoves, isSolved,
+  mapMovesBack, rotateCube, symMapsZtoX, toFacelets,
 } from './cube.mjs';
 
 // ---------- small helpers ----------
@@ -262,10 +263,172 @@ function buildPruningTables() {
   });
 }
 
+// ---------- symmetry-orbit phase-1 pruning table ----------
+//
+// Exact phase-1 distance for every (slice, flip, twist) orbit under
+// the 16 UD symmetries, BFS-built to depth ORBIT_D. The symmetries
+// normalize G1, so orbit distance = state distance; states beyond
+// depth ORBIT_D get the admissible bound ORBIT_D + 1. Coordinate
+// transforms under conjugation (verified against conjugateCube):
+// twist' = twistSym[g][twist], slice' = sliceSym[g][slice],
+// flip' = flipPerm[g][flip] XOR maskFlip[g][slice] (flip depends on
+// slice too: slice-edge primary stickers change slot under the
+// symmetries that map the F/B axis to R/L).
+
+const ORBIT_D = 8;
+let twistSym, sliceSym, flipPerm, maskFlip;
+let orbitKeys, orbitDists;
+const ORBIT_CAP = 1 << 24;
+const ORBIT_MASK = ORBIT_CAP - 1;
+
+function buildSymTables() {
+  twistSym = []; sliceSym = []; flipPerm = []; maskFlip = [];
+  for (let gi = 0; gi < 16; gi++) {
+    const g = UD_SYMMETRIES[gi];
+    const tt = new Uint16Array(2187), ss = new Uint16Array(495);
+    // twist: permute corners, negate orientation where slots swap
+    const { perm: cperm, swap } = cornerSymInfo(g);
+    for (let t = 0; t < 2187; t++) {
+      const co = twistDecode(t);
+      const out = new Array(8);
+      for (let i = 0; i < 8; i++) out[i] = swap[i] ? (3 - co[cperm[i]]) % 3 : co[cperm[i]];
+      tt[t] = twistOf(out);
+    }
+    // slice: positions of slice cubies map through the edge perm
+    const eperm0 = edgePositionPerm(g);
+    for (let s = 0; s < 495; s++) {
+      const ep = sliceDecode(s);
+      const ep2 = new Array(12);
+      let next = 0, k = 0;
+      for (let i = 0; i < 12; i++) ep2[i] = ep[eperm0[i]] >= 8 ? 8 + k++ : next++;
+      ss[s] = sliceOf(ep2);
+    }
+    twistSym.push(tt); sliceSym.push(ss);
+    const perm = edgePositionPerm(g);
+    const aSlice = symMapsZtoX(g) ? 1 : 0;
+    const fp = new Uint16Array(2048);
+    for (let f = 0; f < 2048; f++) {
+      const eo = flipDecode(f);
+      const out = new Array(12);
+      for (let i = 0; i < 12; i++) out[i] = eo[perm[i]];
+      fp[f] = flipOf(out);
+    }
+    flipPerm.push(fp);
+    const mf = new Uint16Array(495);
+    for (let s = 0; s < 495; s++) {
+      const ep = sliceDecode(s);
+      const mask = new Array(12);
+      for (let i = 0; i < 12; i++) mask[i] = aSlice & ((i >= 8 ? 1 : 0) ^ (ep[perm[i]] >= 8 ? 1 : 0));
+      mf[s] = flipOf(mask);
+    }
+    maskFlip.push(mf);
+  }
+}
+
+// Fast canonicalization: per (slice, flip) pair, precompute the
+// symmetry minimizing A = flip' * 495 + slice' (packed with A), and
+// the second-smallest A. The canonical encoding is A1 * 2187 +
+// twist'[g1] unless another symmetry ties A1 (then fall back to the
+// full loop) — because twist' < 2187, a strictly larger A can never
+// win. canonIdx[2*idx] = (g1 << 20) | A1; canonIdx[2*idx+1] = A2
+// (or A1 on tie). Interleaved so both words share a cache line.
+let canonIdx;
+
+function buildCanonicalIndex() {
+  canonIdx = new Uint32Array(495 * 2048 * 2);
+  for (let slice = 0; slice < 495; slice++) {
+    for (let flip = 0; flip < 2048; flip++) {
+      let a1 = 1 << 30, a2 = 1 << 30, g1 = 0;
+      for (let gi = 0; gi < 16; gi++) {
+        const a = (flipPerm[gi][flip] ^ maskFlip[gi][slice]) * 495 + sliceSym[gi][slice];
+        if (a < a1) { a2 = a1; a1 = a; g1 = gi; }
+        else if (a < a2) { a2 = a; }
+      }
+      const idx = (slice * 2048 + flip) * 2;
+      canonIdx[idx] = (g1 << 20) | a1;
+      canonIdx[idx + 1] = a2;
+    }
+  }
+}
+
+function canonicalEnc(slice, flip, twist) {
+  const idx = (slice * 2048 + flip) * 2;
+  const w = canonIdx[idx];
+  const a1 = w & 0xFFFFF;
+  if (canonIdx[idx + 1] > a1) return a1 * 2187 + twistSym[w >> 20][twist];
+  let best = -1;
+  for (let gi = 0; gi < 16; gi++) {
+    const enc = ((flipPerm[gi][flip] ^ maskFlip[gi][slice]) * 495 + sliceSym[gi][slice]) * 2187 + twistSym[gi][twist];
+    if (best < 0 || enc < best) best = enc;
+  }
+  return best;
+}
+
+function orbitGet(enc) {
+  let h = (Math.imul(enc + 1, 2654435761) >>> 0) & ORBIT_MASK;
+  const k = enc + 1;
+  while (true) {
+    const kk = orbitKeys[h];
+    if (kk === 0) return -1;
+    if (kk === k) return orbitDists[h];
+    h = (h + 1) & ORBIT_MASK;
+  }
+}
+
+function buildOrbitTable() {
+  orbitKeys = new Uint32Array(ORBIT_CAP);
+  orbitDists = new Int8Array(ORBIT_CAP);
+  // Single-probe insert: returns true when enc was newly added.
+  const add = (enc, d) => {
+    let h = (Math.imul(enc + 1, 2654435761) >>> 0) & ORBIT_MASK;
+    const k = enc + 1;
+    while (true) {
+      const kk = orbitKeys[h];
+      if (kk === 0) { orbitKeys[h] = k; orbitDists[h] = d; return true; }
+      if (kk === k) return false;
+      h = (h + 1) & ORBIT_MASK;
+    }
+  };
+  add(0, 0);
+  let frontier = [0];
+  for (let d = 1; d <= ORBIT_D; d++) {
+    const next = [];
+    for (const enc of frontier) {
+      const tw = enc % 2187;
+      const rest = (enc / 2187) | 0;
+      const sl = rest % 495;
+      const fl = (rest / 495) | 0;
+      for (let m = 0; m < 18; m++) {
+        const c = canonicalEnc(sliceMove[sl * 18 + m], flipMove[fl * 18 + m], twistMove[tw * 18 + m]);
+        if (add(c, d)) next.push(c);
+      }
+    }
+    frontier = next;
+  }
+}
+
+function orbitBound(slice, flip, twist) {
+  const td = orbitGet(canonicalEnc(slice, flip, twist));
+  return td >= 0 ? td : ORBIT_D + 1;
+}
+
+// Phase-1 lower bound: pair tables, strengthened by the orbit table
+// when the remaining depth is small enough for it to matter.
+const ORBIT_SLACK = 2;
+function phase1Bound(twist, flip, slice, depthLeft) {
+  const pb = Math.max(pruneSliceTwist[slice * 2187 + twist], pruneSliceFlip[slice * 2048 + flip]);
+  if (pb > depthLeft || depthLeft > ORBIT_D || pb < depthLeft - ORBIT_SLACK) return pb;
+  const tb = orbitBound(slice, flip, twist);
+  return tb > pb ? tb : pb;
+}
+
 export function initTables() {
   if (tablesReady) return;
   buildMoveTables();
   buildPruningTables();
+  buildSymTables();
+  buildCanonicalIndex();
+  buildOrbitTable();
   tablesReady = true;
 }
 
@@ -275,7 +438,7 @@ export function initTables() {
 // ORDER_WEIGHT. WORK_CAP bounds the whole set's search; calibrate so the
 // worst case stays well inside the 60 s wall on a slower grader CPU.
 export const ORDER_WEIGHT = 8;
-export const WORK_CAP = 220000000;
+export const WORK_CAP = 60000000; // orbit-bound nodes cost ~3x wall time; scaled from 340M to hold worst-set wall ~20s
 
 export function makeCtx() {
   return { nodes: 0, work: 0, workCap: WORK_CAP, orderWeight: ORDER_WEIGHT };
@@ -284,9 +447,9 @@ export function makeCtx() {
 const BUDGET = { budget: true };
 
 // Per-solve node budgets (calibrated in improvements.md).
-const INCUMBENT_NODES = 3000000;
-const FALLBACK_NODES = 60000000;
-const VIEW_NODES = 1750000;
+const INCUMBENT_NODES = 1200000;
+const FALLBACK_NODES = 20000000;
+const VIEW_NODES = 330000;
 const IDENT_ORDERED_NODES = 0; // ordered-extra round disabled: measured zero length gain for ~47% of the work cap on practice (2026-12-06 pass); its work goes to the deep pass instead
 const WINDOW_NODES = 150000;
 
@@ -307,7 +470,11 @@ function solve(cube, opts) {
   }
 
   const twist0 = twistOf(cube.co), flip0 = flipOf(cube.eo), slice0 = sliceOf(cube.ep);
-  const lb1 = Math.max(pruneSliceTwist[slice0 * 2187 + twist0], pruneSliceFlip[slice0 * 2048 + flip0]);
+  const lb1 = Math.max(
+    pruneSliceTwist[slice0 * 2187 + twist0],
+    pruneSliceFlip[slice0 * 2048 + flip0],
+    orbitBound(slice0, flip0, twist0),
+  );
   let best = null;
   let bestLen = opts.maxLength + 1;
   const path1 = new Int8Array(32);
@@ -353,8 +520,7 @@ function solve(cube, opts) {
       return;
     }
     if (depthLeft === 0) return;
-    const bound = Math.max(pruneSliceTwist[slice * 2187 + twist], pruneSliceFlip[slice * 2048 + flip]);
-    if (bound > depthLeft) return;
+    if (phase1Bound(twist, flip, slice, depthLeft) > depthLeft) return;
     for (let m = 0; m < 18; m++) {
       const face = (m / 3) | 0;
       if (face === prevFace || face === prevFace - 3) continue;
@@ -390,15 +556,14 @@ function solve(cube, opts) {
       return;
     }
     if (depthLeft === 0) return;
-    const bound = Math.max(pruneSliceTwist[slice * 2187 + twist], pruneSliceFlip[slice * 2048 + flip]);
-    if (bound > depthLeft) return;
+    if (phase1Bound(twist, flip, slice, depthLeft) > depthLeft) return;
     const base = depth * 18;
     let n = 0;
     for (let m = 0; m < 18; m++) {
       const face = (m / 3) | 0;
       if (face === prevFace || face === prevFace - 3) continue;
       const nt = twistMove[twist * 18 + m], nf = flipMove[flip * 18 + m], ns = sliceMove[slice * 18 + m];
-      const cb = Math.max(pruneSliceTwist[ns * 2187 + nt], pruneSliceFlip[ns * 2048 + nf]);
+      const cb = phase1Bound(nt, nf, ns, depthLeft - 1);
       if (cb > depthLeft - 1) continue;
       // insertion sort by cb, ties keep move order
       let j = n++;
@@ -511,6 +676,11 @@ export function improveOrdered(cube, best, ctx) {
 }
 
 export function shortenWindows(cube, best, ctx) {
+  // Disabled 2026-12-06 (pass 1247): measured zero length gain for
+  // 24.4M work (11% of the cap) on practice; its work funds deeper
+  // first views instead (see DEEP_BUDGETS in main.ts). Code kept so
+  // the round can be re-enabled if a later probe shows yield.
+  return best;
   let moves = best;
   for (let w = 11; w >= 6; w--) {
     let i = 0;
@@ -558,11 +728,16 @@ export function deepenRotated(cube, best, nodesPerView, ctx) {
 }
 
 // One rotated ordered view of the deep pass (for round-robin driving).
-export function deepenView(cube, best, r, inv, nodesPerView, ctx) {
+// `first` stops at the first shorter solution instead of searching on
+// for the shortest within the budget: wins found early (measured 0.5M
+// nodes for one practice cube) then cost far less than the full budget,
+// leaving work for more cubes/views under the cap. r=0 is the identity
+// view (rotateCube with the identity rotation returns the cube itself).
+export function deepenView(cube, best, r, inv, nodesPerView, ctx, first = false) {
   const vc = rotateCube(cube, ROTATIONS[r]);
   if (!vc) return best;
   const target = inv ? inverseCube(vc) : vc;
-  const sol = solve(target, { maxLength: best.length - 1, nodeCap: nodesPerView, first: false, ordered: true, ctx });
+  const sol = solve(target, { maxLength: best.length - 1, nodeCap: nodesPerView, first, ordered: true, ctx });
   if (!sol) return best;
   let mapped = inv ? invertMoves(sol) : sol;
   mapped = mapMovesBack(mapped, ROTATIONS[r]);

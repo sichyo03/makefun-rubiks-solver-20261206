@@ -291,3 +291,80 @@ export function mapFaceBack(face, rot) {
 export function mapMovesBack(moves, rot) {
   return moves.map((m) => mapFaceBack((m / 3) | 0, rot) * 3 + (m % 3));
 }
+
+// ---------- UD-axis symmetries and conjugation ----------
+//
+// The 16 symmetries that keep the U/D axis (y -> +-y, (x,z) dihedral).
+// They normalize the phase-1 subgroup G1, so conjugation by any of
+// them preserves phase-1 distance. Conjugation is computed at the
+// sticker-permutation level (works for reflections too, unlike
+// rotateCube/parseFacelets, which assume proper rotations): a state
+// is a sticker permutation pi (home facelet -> current facelet), a
+// symmetry is a facelet permutation Pg, and the conjugated state is
+// Pg^-1 . pi . Pg. Coordinates are read back from the resulting
+// colour arrangement by slot logic (no validity round-trip, which
+// reflections would fail).
+
+const XZ_MAPS = [
+  (x, z) => [x, z],
+  (x, z) => [-z, x],
+  (x, z) => [-x, -z],
+  (x, z) => [z, -x],
+  (x, z) => [-x, z],
+  (x, z) => [x, -z],
+  (x, z) => [z, x],
+  (x, z) => [-z, -x],
+];
+
+export const UD_SYMMETRIES = (() => {
+  const out = [];
+  for (const sy of [1, -1]) {
+    for (const xz of XZ_MAPS) {
+      out.push((x, y, z) => { const [a, b] = xz(x, z); return [a, sy * y, b]; });
+    }
+  }
+  return out;
+})();
+
+function faceletPermOf(g) {
+  const perm = new Array(54);
+  for (let f = 0; f < 54; f++) {
+    const { pos, normal } = FACELETS[f];
+    perm[f] = faceletAt(g(...pos), g(...normal));
+  }
+  return perm;
+}
+
+// Geometric position permutation for edges under symmetry g:
+// perm[i] = index of the edge position that position i maps to.
+export function edgePositionPerm(g) {
+  const perm = new Array(12);
+  for (let i = 0; i < 12; i++) {
+    const c = g(...EDGE_POS[i]);
+    perm[i] = EDGE_POS.findIndex((p) => p[0] === c[0] && p[1] === c[1] && p[2] === c[2]);
+  }
+  return perm;
+}
+
+// True when g maps the F/B axis to the R/L axis (slice-edge primary
+// stickers change slot under conjugation).
+export function symMapsZtoX(g) {
+  return g(0, 0, 1)[0] !== 0;
+}
+
+// Corner position permutation + slot-swap flags under symmetry g:
+// perm[i] = geometric image of corner position i; swap[i] = true when
+// conjugation exchanges slots 1 and 2 at position i (orientation
+// negation). Derived from the facelet permutation.
+export function cornerSymInfo(g) {
+  const Pg = faceletPermOf(g);
+  const perm = new Array(8);
+  const swap = new Array(8);
+  for (let i = 0; i < 8; i++) {
+    const c = g(...CORNER_POS[i]);
+    perm[i] = CORNER_POS.findIndex((p) => p[0] === c[0] && p[1] === c[1] && p[2] === c[2]);
+    const img = Pg[CORNER_SLOTS[i][1]];
+    swap[i] = CORNER_SLOTS[perm[i]].indexOf(img) === 2;
+  }
+  return { perm, swap };
+}

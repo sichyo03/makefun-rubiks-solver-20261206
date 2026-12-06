@@ -43,24 +43,39 @@ for (const e of entries) {
   }
 }
 
-// Deep pass: longest solutions first (id ascending on a tie), budgets
-// per view handed out in ranked order to solutions still at 18+. Views
-// are interleaved across cubes (round-robin) so every long cube gets a
+// Deep pass: longest solutions first (id ascending on a tie), views
+// interleaved across cubes (round-robin) so every long cube gets a
 // first view before any cube gets a second — under a tight work cap the
 // sequential order spent the whole deep budget on the first cube.
-const DEEP_BUDGETS = [3000000, 2000000, 1600000, 1600000, 1600000, 1600000, 1600000];
+// Tiered since 2026-12-06 pass 1417: the two measured winning views
+// (r=1 and the identity r=0, which the old pass never tried) get full
+// 2.8M ordered budgets on 20+ solutions first, then a 1.4M sweep over
+// all eight views for 18+. All deep solves stop at the first shorter
+// solution (first=true) so early wins cost less than the full budget.
+// Funded by WORK_CAP 220M -> 260M (solver.mjs); view budgets unchanged
+// (trimming them to 1.5M lost a practice move in the same probe).
+const DEEP_STEPS = [
+  { r: 1, inv: false, nodes: 530000, minLen: 20 },
+  { r: 0, inv: false, nodes: 530000, minLen: 20 },
+  { r: 0, inv: false, nodes: 265000, minLen: 18 },
+  { r: 1, inv: false, nodes: 265000, minLen: 18 },
+  { r: 0, inv: true, nodes: 265000, minLen: 18 },
+  { r: 1, inv: true, nodes: 265000, minLen: 18 },
+  { r: 2, inv: false, nodes: 265000, minLen: 18 },
+  { r: 2, inv: true, nodes: 265000, minLen: 18 },
+  { r: 3, inv: false, nodes: 265000, minLen: 18 },
+  { r: 3, inv: true, nodes: 265000, minLen: 18 },
+];
 const ranked = entries
   .filter((e) => e.cube && e.best && e.best.length >= 18)
   .sort((a, b) => b.best.length - a.best.length || (a.id < b.id ? -1 : 1))
-  .slice(0, DEEP_BUDGETS.length);
-const budgetOf = new Map(ranked.map((e, i) => [e.id, DEEP_BUDGETS[i]]));
+  .slice(0, 7);
 const stopped = new Set();
-const DEEP_VIEWS = [[1, false], [1, true], [2, false], [2, true], [3, false], [3, true]];
-for (const [r, inv] of DEEP_VIEWS) {
+for (const step of DEEP_STEPS) {
   for (const e of ranked) {
-    if (stopped.has(e.id) || e.best.length < 18) continue;
+    if (stopped.has(e.id) || e.best.length < step.minLen) continue;
     const before = e.best.length;
-    e.best = deepenView(e.cube, e.best, r, inv, budgetOf.get(e.id), ctx);
+    e.best = deepenView(e.cube, e.best, step.r, step.inv, step.nodes, ctx, true);
     if (e.best.length < before) {
       e.best = shortenWindows(e.cube, e.best, ctx);
       if (before - e.best.length >= 2) stopped.add(e.id);
