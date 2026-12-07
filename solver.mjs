@@ -407,14 +407,34 @@ function buildOrbitTable() {
   }
 }
 
+// Direct-mapped orbit-bound cache (landed pass 0602; probed pass
+// 0517): orbitBound is a pure function of (slice, flip, twist); cache
+// the raw-encoding result to skip canonicalization + hash probe on
+// repeated coordinates. Decision-identical by construction — same
+// bounds, same search, same outputs; only wall time changes (full
+// random gate worst set 30.94s vs 35.83s for the W6C120 pairing,
+// lens identical on all 20 sets). 2^24 probed pass 0602: no gain
+// over 2^22, so 2^22 kept.
+const BCACHE_BITS = 22;
+const BCACHE_SIZE = 1 << BCACHE_BITS;
+const BCACHE_MASK = BCACHE_SIZE - 1;
+const bcacheTag = new Uint32Array(BCACHE_SIZE);
+const bcacheVal = new Int8Array(BCACHE_SIZE);
+
 function orbitBound(slice, flip, twist) {
+  const raw = (flip * 495 + slice) * 2187 + twist;
+  const h = (Math.imul(raw + 1, 2654435761) >>> 0) & BCACHE_MASK;
+  if (bcacheTag[h] === raw + 1) return bcacheVal[h];
   const td = orbitGet(canonicalEnc(slice, flip, twist));
-  return td >= 0 ? td : ORBIT_D + 1;
+  const v = td >= 0 ? td : ORBIT_D + 1;
+  bcacheTag[h] = raw + 1;
+  bcacheVal[h] = v;
+  return v;
 }
 
 // Phase-1 lower bound: pair tables, strengthened by the orbit table
 // when the remaining depth is small enough for it to matter.
-const ORBIT_SLACK = 2;
+const ORBIT_SLACK = 4;
 function phase1Bound(twist, flip, slice, depthLeft) {
   const pb = Math.max(pruneSliceTwist[slice * 2187 + twist], pruneSliceFlip[slice * 2048 + flip]);
   if (pb > depthLeft || depthLeft > ORBIT_D || pb < depthLeft - ORBIT_SLACK) return pb;
@@ -438,7 +458,7 @@ export function initTables() {
 // ORDER_WEIGHT. WORK_CAP bounds the whole set's search; calibrate so the
 // worst case stays well inside the 60 s wall on a slower grader CPU.
 export const ORDER_WEIGHT = 8;
-export const WORK_CAP = 60000000; // orbit-bound nodes cost ~3x wall time; scaled from 340M to hold worst-set wall ~20s
+export const WORK_CAP = 135000000; // pass0047 cap-only raise (130M at pass2317): captures CAP140's full -5 random moves (lens identical to CAP140 on all 20 sets) at worst set wall 31.7s (CAP140 measured 35.06s and was rejected at pass0002); practice unchanged 736,744, random 200 mean 17.77 -> 17.74 (3W/0L/197T)
 
 export function makeCtx() {
   return { nodes: 0, work: 0, workCap: WORK_CAP, orderWeight: ORDER_WEIGHT };
@@ -449,7 +469,7 @@ const BUDGET = { budget: true };
 // Per-solve node budgets (calibrated in improvements.md).
 const INCUMBENT_NODES = 1200000;
 const FALLBACK_NODES = 20000000;
-const VIEW_NODES = 330000;
+const VIEW_NODES = 500000;
 const IDENT_ORDERED_NODES = 0; // ordered-extra round disabled: measured zero length gain for ~47% of the work cap on practice (2026-12-06 pass); its work goes to the deep pass instead
 const WINDOW_NODES = 150000;
 

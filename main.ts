@@ -55,16 +55,16 @@ for (const e of entries) {
 // Funded by WORK_CAP 220M -> 260M (solver.mjs); view budgets unchanged
 // (trimming them to 1.5M lost a practice move in the same probe).
 const DEEP_STEPS = [
-  { r: 1, inv: false, nodes: 530000, minLen: 20 },
-  { r: 0, inv: false, nodes: 530000, minLen: 20 },
-  { r: 0, inv: false, nodes: 265000, minLen: 18 },
-  { r: 1, inv: false, nodes: 265000, minLen: 18 },
-  { r: 0, inv: true, nodes: 265000, minLen: 18 },
-  { r: 1, inv: true, nodes: 265000, minLen: 18 },
-  { r: 2, inv: false, nodes: 265000, minLen: 18 },
-  { r: 2, inv: true, nodes: 265000, minLen: 18 },
-  { r: 3, inv: false, nodes: 265000, minLen: 18 },
-  { r: 3, inv: true, nodes: 265000, minLen: 18 },
+  { r: 1, inv: false, nodes: 1200000, minLen: 20 },
+  { r: 0, inv: false, nodes: 1200000, minLen: 20 },
+  { r: 0, inv: false, nodes: 600000, minLen: 18 },
+  { r: 1, inv: false, nodes: 600000, minLen: 18 },
+  { r: 0, inv: true, nodes: 600000, minLen: 18 },
+  { r: 1, inv: true, nodes: 600000, minLen: 18 },
+  { r: 2, inv: false, nodes: 600000, minLen: 18 },
+  { r: 2, inv: true, nodes: 600000, minLen: 18 },
+  { r: 3, inv: false, nodes: 600000, minLen: 18 },
+  { r: 3, inv: true, nodes: 600000, minLen: 18 },
 ];
 const ranked = entries
   .filter((e) => e.cube && e.best && e.best.length >= 18)
